@@ -2047,6 +2047,28 @@ function reportTvCheckOutcome(failures) {
   tvDiscoveryStatus.textContent = `Check incomplete: ${bits.join("; ")}.${pending ? ` ${pending} still waiting for review.` : ""}`;
 }
 
+// Run async tasks with a small concurrency cap; results are
+// Promise.allSettled-shaped and in input order. Discovery used to fire every
+// batch of every date at once (~33 simultaneous Worker calls, each fanning
+// out to four providers per show): the bursts tripped provider rate limits
+// and edge throttling, batches timed out, and the retry storm made it worse
+// — 2026-11-30 ended up stuck at "45 show checks still failing". The Worker
+// and the providers are the bottleneck, not the client, so a cap of two
+// loses nothing and lets dates actually complete.
+async function runSettledPool(items, limit, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const lanes = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      try { results[i] = { status: "fulfilled", value: await fn(items[i], i) }; }
+      catch (reason) { results[i] = { status: "rejected", reason }; }
+    }
+  });
+  await Promise.all(lanes);
+  return results;
+}
+
 async function discoverDate(date, { batchSize = 5 } = {}) {
   const diagStarted = performance.now();
   const diag = { date, batches: 0, retries: 0, batchMs: [], retryMs: [], pruned: [] };
@@ -2095,13 +2117,13 @@ async function discoverDate(date, { batchSize = 5 } = {}) {
     batchInputs.push(trackedShows.slice(i, i + DISCOVERY_BATCH_SIZE));
   }
 
-  const settledBatches = await Promise.allSettled(batchInputs.map(runBatch));
+  const settledBatches = await runSettledPool(batchInputs, 2, shows => runBatch(shows));
   // One bounded retry with backoff for failed batches before giving up.
   const failedBatchIndexes = [];
   settledBatches.forEach((result, i) => { if (result.status !== "fulfilled") failedBatchIndexes.push(i); });
   if (failedBatchIndexes.length) {
     await new Promise(resolve => setTimeout(resolve, 1500));
-    const retried = await Promise.allSettled(failedBatchIndexes.map(i => runBatch(batchInputs[i])));
+    const retried = await runSettledPool(failedBatchIndexes, 2, i => runBatch(batchInputs[i]));
     retried.forEach((result, j) => {
       diag.retries++;
       if (result.status === "fulfilled") settledBatches[failedBatchIndexes[j]] = result;
@@ -2140,7 +2162,7 @@ async function discoverDate(date, { batchSize = 5 } = {}) {
   }
 
   // Genuine conflicts are rare. Verify them concurrently too.
-  const retryJobs = [...retryByKey.entries()].map(async ([key, show]) => {
+  const retryJobs = [...retryByKey.entries()].map(([key, show]) => async () => {
     const retryStarted = performance.now();
     const payload = await workerFetch("/api/discover", {
       method: "POST",
@@ -2149,7 +2171,7 @@ async function discoverDate(date, { batchSize = 5 } = {}) {
     });
     return { key, payload, ms: Math.round(performance.now() - retryStarted) };
   });
-  const settledRetries = await Promise.allSettled(retryJobs);
+  const settledRetries = await runSettledPool(retryJobs, 2, job => job());
   for (const result of settledRetries) {
     diag.retries++;
     if (result.status !== "fulfilled") { checkFailed = true; continue; }
@@ -2170,8 +2192,8 @@ async function discoverDate(date, { batchSize = 5 } = {}) {
   // These high-frequency shows have repeatedly produced degraded batch results while
   // returning correct data when queried alone. Verify them independently after the
   // fast batch pass, then let that isolated result replace the batch result for the
-  // same show/date. Run all verifications concurrently so the accuracy fix does not
-  // bring back the old multi-minute latency.
+  // same show/date. Verifications run through the same capped pool as the
+  // batches (runSettledPool) so they cannot re-create the burst problem.
   const isolatedVerifyNames = new Set([
     "big brother",
     "jeopardy",
@@ -2181,7 +2203,7 @@ async function discoverDate(date, { batchSize = 5 } = {}) {
     isolatedVerifyNames.has(normalizeTrackedName(show.title || show.canonicalName))
   );
   if (verifyShows.length) {
-    const verifyJobs = verifyShows.map(async show => {
+    const verifyJobs = verifyShows.map(show => async () => {
       const key = normalizeTrackedName(show.title || show.canonicalName);
       const started = performance.now();
       const payload = await workerFetch("/api/discover", {
@@ -2191,7 +2213,7 @@ async function discoverDate(date, { batchSize = 5 } = {}) {
       });
       return { key, payload, ms: Math.round(performance.now() - started) };
     });
-    const verified = await Promise.allSettled(verifyJobs);
+    const verified = await runSettledPool(verifyJobs, 2, job => job());
     for (const result of verified) {
       // These three lookups are supplementary accuracy checks, not part of the
       // required date-completion pass. A failure here must not turn an otherwise
@@ -2314,7 +2336,9 @@ async function discoverYesterday({ automatic = false } = {}) {
   writeRollingTrace(trace);
   tvDiscoveryStatus.textContent = `Checking recent TV…`;
   try {
-    const dateResults = await Promise.allSettled(dates.map(date => discoverDate(date)));
+    // Dates run one at a time: running them concurrently multiplies the
+    // per-date batch bursts into a single thundering herd (runSettledPool).
+    const dateResults = await runSettledPool(dates, 1, date => discoverDate(date));
     for (let i = 0; i < dates.length; i++) {
       const date = dates[i];
       const result = dateResults[i];

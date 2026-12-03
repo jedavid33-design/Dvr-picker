@@ -1,3 +1,22 @@
+DVR Wheel v0.2.77 (2026-12-03)
+- Fix checks that never complete ("Check incomplete: Nov 30 (45 show
+  checks still failing)"). A rolling check fired everything at once:
+  3 dates concurrently x ~11 batches each = ~33 simultaneous Worker
+  calls, each fanning out to four providers per show, plus concurrent
+  retry and verification storms. The bursts trip provider rate limits
+  (TVMaze per-IP on shared Worker egress) and edge throttling, batches
+  hit the 30s client timeout, and one flaky provider marks its shows
+  failed — so the oldest date never completes and later dates (and the
+  corrections waiting on them, e.g. Wheel of Fortune Dec 2 E63 -> E58)
+  never get a clean pass. Julie's own diagnostics showed the strain
+  before the break: one date took 51.8s with 48 retries on 2026-12-02.
+- All discovery fan-outs now run through runSettledPool with a cap of
+  2 in flight (batches, batch retries, isolated show retries, isolated
+  verifications); the three rolling dates run one at a time. Result
+  shapes and ordering are unchanged (Promise.allSettled-compatible).
+- Frontend only; worker unchanged. Regression suites all green.
+- index.html app.js?v=0.2.77, styles.css?v=0.2.77 (cache-busting).
+
 DVR Wheel v0.2.76 (2026-12-02)
 - Repair for entries already stored under a lone provider's offset
   numbering (e.g. Wheel of Fortune cards saved as TMDB's +5 numbers):
