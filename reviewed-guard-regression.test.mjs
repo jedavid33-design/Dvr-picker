@@ -30,11 +30,27 @@ const region = src.slice(from, to);
 const factory = new Function(`
   let discoveries = [];
   function saveDiscoveries() {}
+  let trackedShows = [];
+  let repairPayloads = {};
+  async function workerFetch(path, opts) {
+    const body = JSON.parse(opts.body);
+    return { episodes: repairPayloads[body.date] || [] };
+  }
+  function getWorkerUrl() { return "https://example.invalid"; }
+  function yesterdayString() { return "2026-12-02"; }
+  function renderDiscoveries() {}
+  const localStorage = {
+    _m: {},
+    getItem(k) { return k in this._m ? this._m[k] : null; },
+    setItem(k, v) { this._m[k] = String(v); }
+  };
   ${region}
   return {
     get discoveries() { return discoveries; },
     set discoveries(v) { discoveries = v; },
-    mergeDiscoveries, sameReviewedBroadcast, seMatchCorroborated
+    set trackedShows(v) { trackedShows = v; },
+    set repairPayloads(v) { repairPayloads = v; },
+    mergeDiscoveries, sameReviewedBroadcast, seMatchCorroborated, repairStoredNumbering
   };
 `);
 const M = factory();
@@ -73,8 +89,10 @@ check("merge: Dec 1 TVMaze episode creates no pending card",
 const dis3 = store3.find(r => r.status === "dismissed");
 check("merge: dismissed record keeps its own id (no heal theft)",
   dis3 && dis3.id === "tmdb:2778:8152813:44:57:2026-11-24", dis3 && dis3.id);
-check("merge: added record survives intact",
-  store3.some(r => r.id === addedDec1.id && r.status === "added"));
+const added3 = store3.find(r => r.status === "added" && r.airdate === "2026-12-01");
+check("merge: added record survives (and adopts consensus E57; its id follows)",
+  Boolean(added3) && Number(added3.number) === 57,
+  JSON.stringify(store3.map(r => [r.id, r.status, r.number])));
 
 // 4. A genuinely new episode whose S/E collides with an added record under
 //    the other numbering system must still arrive as pending.
@@ -121,6 +139,50 @@ const twins = M.discoveries.filter(r => r.id === addedDec1.id);
 check("merge: same-id pending twin collapses to the added record",
   twins.length === 1 && twins[0].status === "added",
   JSON.stringify(twins.map(r => r.status)));
+
+// 8. Numbering adoption: a reviewed record created under TMDB's lone +5
+//    numbering adopts the consensus numbering when the agreed variant is
+//    seen (same date, same title, stronger support).
+M.discoveries = [{ ...structuredClone(addedDec1), _providerSupport: 1 }];
+M.mergeDiscoveries([structuredClone(incomingDec1Tvmaze)]);
+const adopted = M.discoveries.find(r => r.status === "added" && r.airdate === "2026-12-01");
+check("merge: added E62 card adopts consensus E57 numbering",
+  adopted && Number(adopted.number) === 57,
+  adopted && `${adopted.status} E${adopted.number}`);
+
+// 9. No adoption across generic titles on a shared date (multi-episode
+//    nights must never renumber one episode into another).
+M.discoveries = [{
+  id: "tmdb:2:1:5", show: "Example Show", trackedTitle: "Example Show",
+  season: 1, number: 5, airdate: "2026-09-20", title: "Episode 5",
+  status: "dismissed", reviewedAt: "2026-09-21T02:00:00.000Z", _providerSupport: 1
+}];
+M.mergeDiscoveries([{
+  id: "tvmaze:557", show: "Example Show", trackedTitle: "Example Show",
+  season: 1, number: 9, airdate: "2026-09-20", title: "Episode 9", status: "pending", _providerSupport: 2
+}]);
+const notAdopted = M.discoveries.find(r => r.id === "tmdb:2:1:5");
+check("merge: generic-title record keeps its own numbering",
+  notAdopted && Number(notAdopted.number) === 5, notAdopted && `E${notAdopted.number}`);
+
+// 10. One-time repair pass: Julie's stored records renumber to consensus.
+M.trackedShows = [{ title: WOF }];
+M.repairPayloads = {
+  "2026-11-24": [{ id: "tvmaze:3815000", show: WOF, trackedTitle: WOF, season: 44, number: 52,
+                   airdate: "2026-11-24", title: "Gathered in Gratitude", _providerSupport: 2 }],
+  "2026-12-01": [{ id: "tvmaze:3816438", show: WOF, trackedTitle: WOF, season: 44, number: 57,
+                   airdate: "2026-12-01", title: "Disney Secret Santa", _providerSupport: 2 }]
+};
+M.discoveries = [structuredClone(dismissedNov24), structuredClone(addedDec1)];
+await M.repairStoredNumbering();
+const repDis = M.discoveries.find(r => r.status === "dismissed");
+const repAdd = M.discoveries.find(r => r.status === "added");
+check("repair: dismissed Nov 24 record renumbered E57 -> E52",
+  repDis && Number(repDis.number) === 52, repDis && `E${repDis.number}`);
+check("repair: added Dec 1 record renumbered E62 -> E57",
+  repAdd && Number(repAdd.number) === 57, repAdd && `E${repAdd.number}`);
+check("repair: statuses untouched by the repair pass",
+  repDis.status === "dismissed" && repAdd.status === "added");
 
 console.log(failures ? `\n${failures} FAILURE(S)` : "\nALL PASS");
 process.exit(failures ? 1 : 0);

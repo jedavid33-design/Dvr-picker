@@ -1,3 +1,26 @@
+DVR Wheel v0.2.76 (2026-12-02)
+- Repair for entries already stored under a lone provider's offset
+  numbering (e.g. Wheel of Fortune cards saved as TMDB's +5 numbers):
+  - One-time pass (repairStoredNumbering, flag
+    dvrPicker.numberingRepair.v1): for every date with a stored episode
+    record, fetch the worker's consensus episode for that show/date and
+    adopt its S/E onto records matched by airdate + title. Never creates
+    or removes records, never changes statuses, adopts only numbering
+    backed by 2+ providers; the flag is set only after a clean pass, so
+    a weak-evidence pass retries on a later launch.
+  - Standing adoption in mergeDiscoveries: when a later candidate matches
+    a reviewed record by broadcast (same date, corroborating non-generic
+    title) with stronger provider support and a different S/E, the
+    stored record adopts the consensus numbering — cards self-correct
+    on ordinary checks from now on.
+  - On Julie's data this renumbers the dismissed 2026-11-24 Wheel of
+    Fortune record E57 -> E52 and the added 2026-12-01 record E62 ->
+    E57, matching TVMaze / EpisoDate / her DVR.
+- Regression coverage: reviewed-guard-regression.test.mjs extended to
+  14 checks (adoption, generic-title non-adoption, repair pass).
+- Frontend only; worker unchanged. index.html app.js?v=0.2.76,
+  styles.css?v=0.2.76 (cache-busting).
+
 DVR Wheel v0.2.75 (2026-12-02)
 - Fix the reviewed-broadcast guard conflating two episodes that share an
   S/E number under different provider numbering systems. TMDB numbers

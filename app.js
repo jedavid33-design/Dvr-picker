@@ -1517,6 +1517,24 @@ function mergeDiscoveries(incoming) {
     const reviewedHits = [...new Set(bkeys.map(k => reviewedByBroadcast.get(k)).filter(Boolean))];
     const reviewedBroadcastHit = reviewedHits.find(r => sameReviewedBroadcast(r, ep));
     if (reviewedBroadcastHit) {
+      // Numbering repair: this candidate matched the reviewed record by
+      // broadcast (same date, corroborating non-generic title) but carries a
+      // different S/E backed by a stronger provider consensus — adopt the
+      // consensus numbering onto the stored record, so a card created under
+      // a lone provider's offset numbering (TMDB's Wheel of Fortune +5)
+      // corrects itself the next time the agreed numbering is seen.
+      const storedTitle = normalizeTrackedName(reviewedBroadcastHit.title);
+      const incomingTitle = normalizeTrackedName(ep.title);
+      const titlesAgree = Boolean(storedTitle && incomingTitle) &&
+        !isGenericEpisodeTitle(reviewedBroadcastHit.title) && !isGenericEpisodeTitle(ep.title) &&
+        (storedTitle === incomingTitle || storedTitle.includes(incomingTitle) || incomingTitle.includes(storedTitle));
+      if (titlesAgree && hasFiniteEpisodeNumber(reviewedBroadcastHit) && hasFiniteEpisodeNumber(ep) &&
+          !sameSlotEpisode(reviewedBroadcastHit, ep) &&
+          Number(ep._providerSupport || 0) >= 2 &&
+          Number(ep._providerSupport || 0) > Number(reviewedBroadcastHit._providerSupport || 0)) {
+        reviewedBroadcastHit.season = ep.season;
+        reviewedBroadcastHit.number = ep.number;
+      }
       // A5: heal a stale id on broadcast-key-matched reviewed records too, not
       // just S/E-matched ones. Guarded so a multi-episode night never heals one
       // episode's record to another episode's id: heal only when the records
@@ -1628,6 +1646,80 @@ function mergeDiscoveries(incoming) {
     return true;
   }).slice(-800));
   saveDiscoveries();
+}
+
+// One-time repair (v0.2.76): stored episode records created under a lone
+// provider's offset numbering (TMDB's Wheel of Fortune +5) keep the wrong
+// S/E forever, because checks only ever suppress them as already reviewed.
+// This pass re-derives the consensus numbering for every date that has a
+// stored record, matching records to consensus episodes by airdate + title,
+// and adopts the consensus S/E in place. It never creates or removes
+// records, never touches statuses, and only adopts numbering backed by at
+// least two providers. Best-effort: the completion flag is set only after a
+// clean pass, so a failed or weak-evidence pass retries on a later launch.
+const NUMBERING_REPAIR_KEY = "dvrPicker.numberingRepair.v1";
+async function repairStoredNumbering() {
+  let done = null;
+  try { done = localStorage.getItem(NUMBERING_REPAIR_KEY); } catch { return; }
+  if (done) return;
+  if (!getWorkerUrl() || !trackedShows.length) return;
+  try {
+    const byShow = new Map();
+    for (const item of discoveries) {
+      if ((item.kind || "episode") !== "episode" || !item.airdate) continue;
+      if (!hasFiniteEpisodeNumber(item)) continue;
+      const key = normalizeTrackedName(item.trackedTitle || item.show);
+      if (!key) continue;
+      if (!byShow.has(key)) byShow.set(key, new Set());
+      byShow.get(key).add(item.airdate);
+    }
+    let changed = false;
+    let incomplete = false;
+    for (const show of trackedShows) {
+      const key = normalizeTrackedName(show.title || show.canonicalName);
+      const dates = byShow.get(key);
+      if (!dates) continue;
+      for (const date of dates) {
+        if (date > yesterdayString()) continue;
+        const payload = await workerFetch("/api/discover", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ date, maxAirdate: yesterdayString(), shows: [show] })
+        });
+        const consensus = (payload?.episodes || []).filter(ep => ep?.airdate === date);
+        if (!consensus.length) { incomplete = true; continue; }
+        for (const item of discoveries) {
+          if ((item.kind || "episode") !== "episode" || item.airdate !== date) continue;
+          if (normalizeTrackedName(item.trackedTitle || item.show) !== key) continue;
+          const a = normalizeTrackedName(item.title);
+          if (!a || isGenericEpisodeTitle(item.title)) continue;
+          const match = consensus.find(ep => {
+            const b = normalizeTrackedName(ep.title);
+            return b && !isGenericEpisodeTitle(ep.title) &&
+              (a === b || a.includes(b) || b.includes(a));
+          });
+          if (!match) continue;
+          if (Number(match._providerSupport || 0) < 2) { incomplete = true; continue; }
+          if (Number(item.season) !== Number(match.season) || Number(item.number) !== Number(match.number)) {
+            item.season = match.season;
+            item.number = match.number;
+            changed = true;
+          }
+        }
+      }
+    }
+    if (changed) {
+      discoveries = collapseDuplicateEpisodeDiscoveries(discoveries);
+      saveDiscoveries();
+      renderDiscoveries();
+    }
+    if (!incomplete) {
+      try { localStorage.setItem(NUMBERING_REPAIR_KEY, "1"); } catch {}
+    }
+  } catch {
+    // Best-effort only: a failed pass leaves the flag unset (retry on a
+    // later launch) and never disturbs normal checking.
+  }
 }
 function migrateOldCheckState() {
   if (localStorage.getItem(lastTvEpisodeDateStorageKey)) return;
@@ -2460,6 +2552,7 @@ function initTvDiscovery() {
     saveDiscoveries();
   }
   migrateOldCheckState();
+  repairStoredNumbering();
   workerUrlInput.value = getWorkerUrl();
   renderTrackedShows();
   renderDiscoveries();
