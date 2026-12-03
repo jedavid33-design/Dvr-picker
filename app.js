@@ -1268,14 +1268,34 @@ function isGenericEpisodeTitle(value) {
   return !title || /^episode(?: \d+)?$/.test(title) || /^ep(?:isode)? \d+$/.test(title);
 }
 
+// S/E identifies an episode only within one provider's numbering system. When
+// two systems run concurrently (TMDB numbers Wheel of Fortune +5 vs TVMaze /
+// the DVR), the same S/E pair names two different episodes on different dates:
+// TMDB's S44 E57 is the Nov 24 broadcast, TVMaze's S44 E57 is Dec 1. An S/E-only
+// match therefore needs corroboration — the same airdate, or a matching /
+// non-generic title — before it may suppress a discovery as already reviewed.
+// Without corroboration it is a different episode that happens to share a
+// number, and suppressing it hides a real broadcast (2026-12-01 incident).
+function seMatchCorroborated(previous, incoming) {
+  if (previous.airdate && incoming.airdate && previous.airdate === incoming.airdate) return true;
+  const a = normalizeTrackedName(previous.title);
+  const b = normalizeTrackedName(incoming.title);
+  if (!a || !b) return true; // no title evidence to contradict the match
+  if (isGenericEpisodeTitle(previous.title) || isGenericEpisodeTitle(incoming.title)) return true;
+  return a === b || a.includes(b) || b.includes(a);
+}
+
 function sameReviewedBroadcast(previous, incoming) {
   if (!previous || !incoming) return false;
   if (!previous.status || !["added", "dismissed"].includes(previous.status)) return false;
 
   // Same show + S/E is the same episode even when a provider reports a stale or
-  // corrected airdate. Mirrors the worker's canonical episode identity.
+  // corrected airdate — but only with corroboration (seMatchCorroborated): when
+  // two providers number the same show differently, a bare S/E match can name
+  // a different episode entirely.
   const prevEpisodeKeys = new Set(discoveryEpisodeIdentityKeys(previous));
-  if (prevEpisodeKeys.size && discoveryEpisodeIdentityKeys(incoming).some(k => prevEpisodeKeys.has(k))) return true;
+  if (prevEpisodeKeys.size && discoveryEpisodeIdentityKeys(incoming).some(k => prevEpisodeKeys.has(k)) &&
+      seMatchCorroborated(previous, incoming)) return true;
 
   const prevBroadcastKeys = new Set(discoveryBroadcastKeys(previous));
   if (!prevBroadcastKeys.size) return false;
@@ -1387,6 +1407,17 @@ function collapseDuplicateEpisodeDiscoveries(items) {
       for (const key of keys) byEpisode.set(key, entry);
       continue;
     }
+    // Same S/E but positively a different episode (seMatchCorroborated fails:
+    // different airdate and clearly different non-generic titles — the
+    // dual-provider-numbering case). Keep both, indexed apart, instead of
+    // collapsing a real new episode into a reviewed record that shares its
+    // number.
+    if (!seMatchCorroborated(existing.item, item)) {
+      const entry = { item };
+      kept.push(entry);
+      byEpisode.set(discoveryFingerprint(item), entry);
+      continue;
+    }
 
     const current = existing.item;
     const wasReviewed = ["added", "dismissed"].includes(current.status);
@@ -1465,8 +1496,13 @@ function mergeDiscoveries(incoming) {
     if (!bkeys.length && !ekeys.length) { other.push({ ...ep, status: ep.status || "pending" }); continue; }
 
     // Once the user added/dismissed an episode, never re-offer the same S/E under
-    // a stale or corrected airdate.
-    const reviewedEpisodeHit = ekeys.map(k => reviewedByEpisode.get(k)).find(Boolean);
+    // a stale or corrected airdate. The S/E match must be corroborated by airdate
+    // or title (seMatchCorroborated): under a second provider numbering system
+    // the same S/E is a different episode, which must fall through to the
+    // broadcast checks below instead of being swallowed here — and its id must
+    // never be healed onto this unrelated reviewed record.
+    const reviewedEpisodeHit = ekeys.map(k => reviewedByEpisode.get(k)).filter(Boolean)
+      .find(r => seMatchCorroborated(r, ep));
     if (reviewedEpisodeHit) {
       // Heal a stale id on the reviewed record. Same S/E is the same episode,
       // so the worker's current id is authoritative: a record merged under the
@@ -1561,12 +1597,20 @@ function mergeDiscoveries(incoming) {
   // One item can be indexed under several keys (name variants, broadcast + S/E).
   const seenIds = new Set();
   const seenFingerprints = new Set();
-  discoveries = collapseDuplicateEpisodeDiscoveries([
+  const combined = [
     ...other,
     ...reviewedByBroadcast.values(),
     ...reviewedByEpisode.values(),
     ...pendingBySlot.values()
-  ].filter(item => {
+  ];
+  // A reviewed record wins its id/fingerprint over a pending twin of the same
+  // episode, regardless of which index the twin arrived through: the id dedupe
+  // below keeps the first record per id, so reviewed records go first (the
+  // sort is stable — every other relative order is preserved).
+  combined.sort((a, b) =>
+    (["added", "dismissed"].includes(b?.status) ? 1 : 0) -
+    (["added", "dismissed"].includes(a?.status) ? 1 : 0));
+  discoveries = collapseDuplicateEpisodeDiscoveries(combined.filter(item => {
     const id = item && item.id;
     if (id) {
       if (seenIds.has(id)) return false;

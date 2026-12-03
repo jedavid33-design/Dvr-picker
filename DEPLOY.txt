@@ -1,3 +1,29 @@
+DVR Wheel v0.2.75 (2026-12-02)
+- Fix the reviewed-broadcast guard conflating two episodes that share an
+  S/E number under different provider numbering systems. TMDB numbers
+  Wheel of Fortune +5 vs TVMaze / the DVR: TMDB's S44 E57 is the
+  2026-11-24 broadcast ("Gathered in Gratitude", dismissed), TVMaze's
+  S44 E57 is the different 2026-12-01 broadcast ("Disney Secret Santa").
+  The guard and the merge treated bare show+S/E as episode identity, so
+  the Dec 1 episode was suppressed as "already dismissed" and the merge
+  heal even rewrote the dismissed record's id to the Dec 1 episode's id.
+  An S/E match must now be corroborated (seMatchCorroborated: same
+  airdate, or a matching / non-generic title) at all three identity
+  points: sameReviewedBroadcast, mergeDiscoveries' reviewed-episode
+  branch, and collapseDuplicateEpisodeDiscoveries. Uncorroborated S/E
+  collisions fall through to the broadcast (show+date) checks or stay
+  separate discoveries. The original stale-airdate protection still
+  holds: same episode with a provider-corrected date has a matching
+  title, so it stays suppressed.
+- Merge assembly: reviewed records sort ahead of pending ones before
+  the id dedupe, so an added/dismissed record always wins its id over a
+  pending twin of the same episode.
+- Frontend only; no worker change (worker v0.2.62 already prefers the
+  provider-agreed numbering). Regression coverage:
+  reviewed-guard-regression.test.mjs (9 checks, incl. the exact
+  2026-11-24 / 2026-12-01 Wheel of Fortune records).
+- index.html app.js?v=0.2.75, styles.css?v=0.2.75 (cache-busting).
+
 DVR Wheel worker v0.2.62 (2026-11-25)
 - Fix provider-consensus tie-break in reconcileProviderEpisodes: when two
   numbering candidates tie on weighted support, the one more providers

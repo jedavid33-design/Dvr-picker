@@ -1,0 +1,126 @@
+// Regression tests for the reviewed-broadcast guard fix (v0.2.75):
+// S/E is an episode identity only within one provider's numbering system.
+// TMDB numbers Wheel of Fortune +5 vs TVMaze / the DVR, so TMDB's S44 E57 is
+// the 2026-11-24 broadcast ("Gathered in Gratitude") while TVMaze's S44 E57
+// is the different 2026-12-01 broadcast ("Disney Secret Santa"). Before the
+// fix, a bare S/E match let the dismissed Nov 24 record suppress the Dec 1
+// episode and even stole its id via the heal step. An S/E match now needs
+// corroboration (same airdate, or matching / non-generic title); the genuine
+// stale-airdate case (same episode, provider corrected the date) still
+// suppresses because the title corroborates.
+// Run: node reviewed-guard-regression.test.mjs
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const src = readFileSync(join(here, "app.js"), "utf8");
+
+let failures = 0;
+function check(name, ok, details = "") {
+  if (ok) console.log(`PASS  ${name}`);
+  else { failures++; console.log(`FAIL  ${name} ${details}`); }
+}
+
+// Extract the identity + merge region and run it against a controllable store.
+const from = src.indexOf("function normalizeTrackedName(");
+const to = src.indexOf("function migrateOldCheckState");
+if (from < 0 || to < from) throw new Error("merge region boundaries missing");
+const region = src.slice(from, to);
+const factory = new Function(`
+  let discoveries = [];
+  function saveDiscoveries() {}
+  ${region}
+  return {
+    get discoveries() { return discoveries; },
+    set discoveries(v) { discoveries = v; },
+    mergeDiscoveries, sameReviewedBroadcast, seMatchCorroborated
+  };
+`);
+const M = factory();
+
+const WOF = "Wheel of Fortune";
+const dismissedNov24 = {
+  id: "tmdb:2778:8152813:44:57:2026-11-24", show: WOF, trackedTitle: WOF,
+  season: 44, number: 57, airdate: "2026-11-24",
+  title: "Gathered in Gratitude", status: "dismissed", reviewedAt: "2026-11-25T02:00:00.000Z"
+};
+const addedDec1 = {
+  id: "tmdb:2778:8187884:44:62:2026-12-01", show: WOF, trackedTitle: WOF,
+  season: 44, number: 62, airdate: "2026-12-01",
+  title: "Disney Secret Santa", status: "added", reviewedAt: "2026-12-01T20:00:00.000Z"
+};
+const incomingDec1Tvmaze = {
+  id: "tvmaze:3816438", show: WOF, trackedTitle: WOF,
+  season: 44, number: 57, airdate: "2026-12-01",
+  title: "Disney Secret Santa", status: "pending", _providerSupport: 2
+};
+
+// 1. The dismissal must NOT claim the different Dec 1 episode.
+check("guard: dismissed Nov 24 E57 does not match Dec 1 E57 (different episode)",
+  M.sameReviewedBroadcast(dismissedNov24, incomingDec1Tvmaze) === false);
+// 2. The added record DOES claim it (same date, same title, other numbering).
+check("guard: added Dec 1 E62 matches Dec 1 E57 via broadcast + title",
+  M.sameReviewedBroadcast(addedDec1, incomingDec1Tvmaze) === true);
+
+// 3. Full merge of Julie's Dec 1 state: no pending card, no id theft.
+M.discoveries = [structuredClone(dismissedNov24), structuredClone(addedDec1)];
+M.mergeDiscoveries([structuredClone(incomingDec1Tvmaze)]);
+const store3 = M.discoveries;
+check("merge: Dec 1 TVMaze episode creates no pending card",
+  !store3.some(r => r.status === "pending" && r.show === WOF),
+  JSON.stringify(store3.map(r => [r.id, r.status])));
+const dis3 = store3.find(r => r.status === "dismissed");
+check("merge: dismissed record keeps its own id (no heal theft)",
+  dis3 && dis3.id === "tmdb:2778:8152813:44:57:2026-11-24", dis3 && dis3.id);
+check("merge: added record survives intact",
+  store3.some(r => r.id === addedDec1.id && r.status === "added"));
+
+// 4. A genuinely new episode whose S/E collides with an added record under
+//    the other numbering system must still arrive as pending.
+M.discoveries = [structuredClone(addedDec1)];
+M.mergeDiscoveries([{
+  id: "tmdb:9999999", show: WOF, trackedTitle: WOF, season: 44, number: 62,
+  airdate: "2026-12-08", title: "A Brand New Episode", status: "pending", _providerSupport: 2
+}]);
+check("merge: new episode sharing an added S/E (other system) becomes pending",
+  M.discoveries.some(r => r.status === "pending" && r.airdate === "2026-12-08"));
+
+// 5. The September case still holds: same episode, provider corrected the
+//    airdate by a day — title corroborates, still suppressed.
+const dismissedShifted = {
+  id: "tmdb:1:1:5:2026-09-20", show: "Example Show", trackedTitle: "Example Show",
+  season: 1, number: 5, airdate: "2026-09-20", title: "Big Night",
+  status: "dismissed", reviewedAt: "2026-09-21T02:00:00.000Z"
+};
+M.discoveries = [structuredClone(dismissedShifted)];
+M.mergeDiscoveries([{
+  id: "tvmaze:555", show: "Example Show", trackedTitle: "Example Show",
+  season: 1, number: 5, airdate: "2026-09-21", title: "Big Night", status: "pending", _providerSupport: 2
+}]);
+check("merge: same episode with corrected airdate stays suppressed",
+  !M.discoveries.some(r => r.status === "pending"));
+
+// 6. Same-date generic-title stale numbering still suppresses (broadcast rule).
+M.discoveries = [{
+  id: "tmdb:2:1:5", show: "Example Show", trackedTitle: "Example Show",
+  season: 1, number: 5, airdate: "2026-09-20", title: "Episode 5",
+  status: "dismissed", reviewedAt: "2026-09-21T02:00:00.000Z"
+}];
+M.mergeDiscoveries([{
+  id: "tvmaze:556", show: "Example Show", trackedTitle: "Example Show",
+  season: 1, number: 9, airdate: "2026-09-20", title: "Episode 9", status: "pending", _providerSupport: 1
+}]);
+check("merge: same-date generic-title variant stays suppressed",
+  !M.discoveries.some(r => r.status === "pending"));
+
+// 7. A pending twin sharing an added record's id collapses to the reviewed one.
+M.discoveries = [structuredClone(addedDec1), { ...structuredClone(addedDec1), status: "pending" }];
+M.mergeDiscoveries([]);
+const twins = M.discoveries.filter(r => r.id === addedDec1.id);
+check("merge: same-id pending twin collapses to the added record",
+  twins.length === 1 && twins[0].status === "added",
+  JSON.stringify(twins.map(r => r.status)));
+
+console.log(failures ? `\n${failures} FAILURE(S)` : "\nALL PASS");
+process.exit(failures ? 1 : 0);
