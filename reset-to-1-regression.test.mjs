@@ -150,8 +150,8 @@ check("disable rule covers spinning, no selection, Second Spin",
   syncBody.includes("spinning") && syncBody.includes("selectedIndex == null") && syncBody.includes("locked"));
 check("button state syncs on spin start, spin finish, and render",
   (src.match(/syncResetTo1Btn\(\);/g) || []).length >= 3);
-check("cache-bust + build refs at v0.2.77",
-  html.includes("app.js?v=0.2.77") && html.includes(">v0.2.77<"));
+check("cache-bust + build refs at v0.2.78",
+  html.includes("app.js?v=0.2.78") && html.includes(">v0.2.78<"));
 
 console.log(failures ? `\n${failures} FAILURE(S)` : "\nALL CHECKS PASSED");
 process.exit(failures ? 1 : 0);

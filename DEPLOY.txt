@@ -1,3 +1,21 @@
+DVR Wheel v0.2.78 (2026-12-03)
+- Fix Wheel of Fortune still arriving with TMDB's +5 numbering after
+  the v0.2.77 throttle fix let checks complete (Nov 30 as E61, Dec 2
+  as E63). The batch pass had the correct TVMaze+EpisoDate consensus
+  (provider support 2), but the isolated verification for daily shows —
+  run moments later, while TVMaze was momentarily unreachable inside
+  the Worker — returned TMDB's solo variant (support 1) and replaced
+  the batch data unconditionally. Same hazard existed in the mandatory
+  retry replacement.
+- New guard isolatedShouldReplace: an isolated re-query replaces the
+  batch episodes for a show/date only when the batch found nothing or
+  the isolated support (a provider count) is at least the batch's best
+  support. Equal support still replaces (the Big Brother correction
+  path is preserved). Applied at both replacement sites.
+- Frontend only; worker unchanged. Regression coverage:
+  isolated-replace-regression.test.mjs (9 checks incl. the pool).
+- index.html app.js?v=0.2.78, styles.css?v=0.2.78 (cache-busting).
+
 DVR Wheel v0.2.77 (2026-12-03)
 - Fix checks that never complete ("Check incomplete: Nov 30 (45 show
   checks still failing)"). A rolling check fired everything at once:

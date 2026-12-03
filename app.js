@@ -2069,6 +2069,24 @@ async function runSettledPool(items, limit, fn) {
   return results;
 }
 
+// An isolated re-query (mandatory retry or daily-show verification) can
+// itself be degraded: a provider fetch fails inside it and only a solo
+// provider's variant comes back — TMDB's +5 Wheel of Fortune numbering
+// while TVMaze is momentarily rate-limited. Such a result must not
+// downgrade a stronger batch consensus for the same broadcast. The
+// isolated episodes replace the batch episodes for a show/date only when
+// the batch found nothing, or the isolated support (a provider count) is
+// at least the batch's best support. Equal support still replaces: that
+// is the correction path this re-query exists for (Big Brother batch
+// staleness, 2026-09-20).
+function isolatedShouldReplace(batchEpisodes, isolatedEpisodes) {
+  if (!isolatedEpisodes.length) return false;
+  if (!batchEpisodes.length) return true;
+  const batchSupport = Math.max(...batchEpisodes.map(ep => Number(ep._providerSupport || 0)));
+  const isolatedSupport = Math.max(...isolatedEpisodes.map(ep => Number(ep._providerSupport || 0)));
+  return isolatedSupport >= batchSupport;
+}
+
 async function discoverDate(date, { batchSize = 5 } = {}) {
   const diagStarted = performance.now();
   const diag = { date, batches: 0, retries: 0, batchMs: [], retryMs: [], pruned: [] };
@@ -2180,11 +2198,15 @@ async function discoverDate(date, { batchSize = 5 } = {}) {
     noteShowStatus(payload);
     const retryEpisodes = (payload.episodes || []).filter(ep => ep?.airdate === date);
     if (retryEpisodes.length) {
-      for (let j = allEpisodes.length - 1; j >= 0; j--) {
-        const ep = allEpisodes[j];
-        if (ep?.airdate === date && normalizeTrackedName(ep.show || ep.trackedTitle) === key) allEpisodes.splice(j, 1);
+      const batchForShow = allEpisodes.filter(ep =>
+        ep?.airdate === date && normalizeTrackedName(ep.show || ep.trackedTitle) === key);
+      if (isolatedShouldReplace(batchForShow, retryEpisodes)) {
+        for (let j = allEpisodes.length - 1; j >= 0; j--) {
+          const ep = allEpisodes[j];
+          if (ep?.airdate === date && normalizeTrackedName(ep.show || ep.trackedTitle) === key) allEpisodes.splice(j, 1);
+        }
+        allEpisodes.push(...retryEpisodes);
       }
-      allEpisodes.push(...retryEpisodes);
     }
     if (Array.isArray(payload.resolvedShows)) allResolvedShows.push(...payload.resolvedShows);
   }
@@ -2258,8 +2280,14 @@ async function discoverDate(date, { batchSize = 5 } = {}) {
 
       if (!isolatedEpisodes.length) continue;
 
-      // Replace only this show's batch result. A failed/empty isolated verification
+      // Replace only this show's batch result — and only when the isolated
+      // result is at least as well supported as the batch's (a degraded
+      // solo-provider isolated result must not downgrade a batch consensus;
+      // see isolatedShouldReplace). A failed/empty isolated verification
       // does not delete a previously found broadcast.
+      const batchForShow = allEpisodes.filter(ep =>
+        ep?.airdate === date && normalizeTrackedName(ep.show || ep.trackedTitle) === key);
+      if (!isolatedShouldReplace(batchForShow, isolatedEpisodes)) continue;
       for (let j = allEpisodes.length - 1; j >= 0; j--) {
         const ep = allEpisodes[j];
         if (ep?.airdate === date && normalizeTrackedName(ep.show || ep.trackedTitle) === key) {
