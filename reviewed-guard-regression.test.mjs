@@ -184,5 +184,23 @@ check("repair: added Dec 1 record renumbered E62 -> E57",
 check("repair: statuses untouched by the repair pass",
   repDis.status === "dismissed" && repAdd.status === "added");
 
+// 11. A provisional card from a solo provider (TMDB published first with its
+//     +5 numbering) is replaced in place when the two-provider consensus
+//     (TVMaze + EpisoDate) for the same broadcast arrives in a later check.
+//     _providerSupport is a provider COUNT (worker stamps matchingProviders).
+M.discoveries = [{
+  id: "tmdb:2778:8187900:44:63:2026-12-02", show: WOF, trackedTitle: WOF,
+  season: 44, number: 63, airdate: "2026-12-02",
+  title: "Disney Secret Santa Holiday Giveaway", status: "pending", _providerSupport: 1
+}];
+M.mergeDiscoveries([{
+  id: "tvmaze:3818520", show: WOF, trackedTitle: WOF, season: 44, number: 58,
+  airdate: "2026-12-02", title: "Disney Secret Santa", status: "pending", _providerSupport: 2
+}]);
+const flipped = M.discoveries.filter(r => r.show === WOF && r.status === "pending");
+check("merge: solo-provider E63 card flips to consensus E58 in place",
+  flipped.length === 1 && Number(flipped[0].number) === 58 && flipped[0].id === "tvmaze:3818520",
+  JSON.stringify(flipped.map(r => [r.id, r.number])));
+
 console.log(failures ? `\n${failures} FAILURE(S)` : "\nALL PASS");
 process.exit(failures ? 1 : 0);
