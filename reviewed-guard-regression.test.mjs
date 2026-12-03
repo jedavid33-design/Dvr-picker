@@ -202,5 +202,54 @@ check("merge: solo-provider E63 card flips to consensus E58 in place",
   flipped.length === 1 && Number(flipped[0].number) === 58 && flipped[0].id === "tvmaze:3818520",
   JSON.stringify(flipped.map(r => [r.id, r.number])));
 
+// 12. Julie's actual Nov 30 state (Dec 3 debug dump): the episode is already
+//     added under the correct TVMaze numbering (E56), while a stale pending
+//     twin under TMDB's +5 numbering (E61, lone-provider support) lingers.
+//     When the consensus E56 arrives and is suppressed by the added record,
+//     the twin must be dropped with it — the episode is already on the wheel.
+M.discoveries = [
+  {
+    id: "tvmaze:3816437", show: WOF, trackedTitle: WOF,
+    season: 44, number: 56, airdate: "2026-11-30",
+    title: "Disney Secret Santa", status: "added", reviewedAt: "2026-12-01T02:00:00.000Z"
+  },
+  {
+    id: "tmdb:2778:8187881:44:61:2026-11-30", show: WOF, trackedTitle: WOF,
+    season: 44, number: 61, airdate: "2026-11-30",
+    title: "Disney Secret Santa Holiday Giveaway", status: "pending", _providerSupport: 1
+  }
+];
+M.mergeDiscoveries([{
+  id: "tvmaze:3816437", show: WOF, trackedTitle: WOF, season: 44, number: 56,
+  airdate: "2026-11-30", title: "Disney Secret Santa", status: "pending", _providerSupport: 2
+}]);
+const nov30 = M.discoveries.filter(r => r.show === WOF && r.airdate === "2026-11-30");
+check("merge: lone-provider pending twin of an added episode is dropped",
+  nov30.length === 1 && nov30[0].status === "added" && Number(nov30[0].number) === 56,
+  JSON.stringify(nov30.map(r => [r.id, r.number, r.status])));
+
+// 13. Guard: a genuinely distinct second episode the same night (different
+//     S/E, multi-provider support) is NOT dropped by the twin cleanup.
+M.discoveries = [
+  {
+    id: "tvmaze:3816437", show: WOF, trackedTitle: WOF,
+    season: 44, number: 56, airdate: "2026-11-30",
+    title: "Disney Secret Santa", status: "added", reviewedAt: "2026-12-01T02:00:00.000Z"
+  },
+  {
+    id: "tvmaze:3816439", show: WOF, trackedTitle: WOF,
+    season: 44, number: 59, airdate: "2026-11-30",
+    title: "Disney Secret Santa Holiday Giveaway", status: "pending", _providerSupport: 2
+  }
+];
+M.mergeDiscoveries([{
+  id: "tvmaze:3816437", show: WOF, trackedTitle: WOF, season: 44, number: 56,
+  airdate: "2026-11-30", title: "Disney Secret Santa", status: "pending", _providerSupport: 2
+}]);
+const nov30b = M.discoveries.filter(r => r.show === WOF && r.airdate === "2026-11-30");
+check("merge: multi-provider second episode survives the twin cleanup",
+  nov30b.length === 2 && nov30b.some(r => r.status === "pending" && Number(r.number) === 59),
+  JSON.stringify(nov30b.map(r => [r.id, r.number, r.status])));
+
 console.log(failures ? `\n${failures} FAILURE(S)` : "\nALL PASS");
 process.exit(failures ? 1 : 0);

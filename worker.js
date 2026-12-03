@@ -13,7 +13,7 @@
  */
 
 const APP = "DVR Wheel TV Bridge";
-const VERSION = "0.2.62";
+const VERSION = "0.2.63";
 // Shows that air daily/near-daily where databases update at different speeds.
 // Single-provider episodes are trusted for these; others require 2+ providers
 // when 3+ providers were queried successfully.
@@ -964,16 +964,27 @@ function reconcileProviderEpisodes(groups, showName) {
       for (const rec of picked) chosen.push(rec);
       continue;
     }
-    const maxSupport = Math.max(...rows.map(r => r.support));
-    const winners = rows.filter(r => r.support === maxSupport);
-    // On a support tie, the numbering more providers agree on wins before
-    // single-source rank is consulted. Weighted support alone let TMDB alone
-    // (3) tie TVmaze + EpisoDate together (2 + 1) and then outrank them,
-    // which put Wheel of Fortune S44 at E57 instead of the E52 two providers
-    // agreed on (2026-11-24). Agreement count is the consensus this block
-    // exists to find; source weight only breaks a remaining tie.
-    winners.sort((a, b) =>
+    // Rank every candidate for the date by consensus, in this order:
+    // 1. Agreement count — how many providers back the numbering. That is
+    //    the consensus this block exists to find. (Weighted support alone
+    //    let TMDB alone (3) tie TVMaze + EpisoDate together (2 + 1) and
+    //    then outrank them, which put Wheel of Fortune S44 at E57 instead
+    //    of the E52 two providers agreed on, 2026-11-24.)
+    // 2. Broadcast backing — a bucket carried by a broadcast-schedule
+    //    source (TVMaze or EpisoDate) beats one without. Filtering to max
+    //    weighted support FIRST meant a lone TMDB (3) eliminated a lone
+    //    TVMaze (2) before agreement was ever consulted, so whenever
+    //    EpisoDate dropped out of a busy batch (it downloads a show's full
+    //    episode list under the provider timeout), Wheel of Fortune came
+    //    back with TMDB's +5 numbering (Dec 2, 2026: E63 instead of E58).
+    //    DVR numbering follows the broadcast sources, so on an agreement
+    //    tie they beat a lone dissenting database numbering.
+    // 3. Weighted support, then the winning record's source weight.
+    const broadcastBacked = row => (row.providers.has("tvmaze") || row.providers.has("episodate")) ? 1 : 0;
+    const winners = rows.slice().sort((a, b) =>
       (b.providers.size - a.providers.size) ||
+      (broadcastBacked(b) - broadcastBacked(a)) ||
+      (b.support - a.support) ||
       ((sourceWeight[b.best.source] || 0) - (sourceWeight[a.best.source] || 0)));
 
     // Preserve genuine multiple-episode days when several candidates have meaningful

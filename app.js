@@ -1488,6 +1488,35 @@ function mergeDiscoveries(incoming) {
     }
   }
 
+  // When an incoming episode is suppressed by a reviewed record for the
+  // same broadcast, a pending twin created under a lone provider's offset
+  // numbering can survive forever: the episode is already on the wheel,
+  // yet a stale card keeps offering it (Wheel of Fortune Nov 30, 2026: the
+  // episode sat added as E56 while a TMDB-numbered E61 card lingered,
+  // because suppression never reconciled the twin). Drop pending twins
+  // for the same show+airdate whose non-generic title corroborates the
+  // incoming episode, whose S/E differs, and whose numbering is backed by
+  // a lone provider only — a genuinely distinct second episode of a
+  // multi-episode night carries multi-provider support and is kept.
+  const removedTwins = new Set();
+  const dropPendingTwins = (ep) => {
+    const epTitle = normalizeTrackedName(ep.title);
+    if (!epTitle || isGenericEpisodeTitle(ep.title) || !hasFiniteEpisodeNumber(ep)) return;
+    const epBkeys = new Set(discoveryBroadcastKeys(ep));
+    for (const twin of new Set(pendingBySlot.values())) {
+      if (!twin || twin.status !== "pending" || removedTwins.has(twin)) continue;
+      if (!hasFiniteEpisodeNumber(twin) || sameSlotEpisode(twin, ep)) continue;
+      if (Number(twin._providerSupport || 0) >= 2) continue;
+      if (!discoveryBroadcastKeys(twin).some(k => epBkeys.has(k))) continue;
+      const twinTitle = normalizeTrackedName(twin.title);
+      if (!twinTitle || isGenericEpisodeTitle(twin.title)) continue;
+      if (!(twinTitle === epTitle || twinTitle.includes(epTitle) || epTitle.includes(twinTitle))) continue;
+      removedTwins.add(twin);
+      for (const [k, v] of pendingBySlot) if (v === twin) pendingBySlot.delete(k);
+      for (const [k, v] of pendingByBroadcast) if (v === twin) pendingByBroadcast.delete(k);
+    }
+  };
+
   for (const ep of incoming || []) {
     if (!ep?.id) continue;
     const bkeys = discoveryBroadcastKeys(ep);
@@ -1509,6 +1538,7 @@ function mergeDiscoveries(incoming) {
       // old show+airdate slot rule can squat on a different episode's id, and
       // left alone the final id-dedupe would drop that episode's new card.
       if (reviewedEpisodeHit.id !== ep.id) reviewedEpisodeHit.id = ep.id;
+      dropPendingTwins(ep);
       continue;
     }
     // Once the user reviewed this show/date, suppress only genuine variants of
@@ -1544,6 +1574,7 @@ function mergeDiscoveries(incoming) {
           (sameEpisodeIdentity(reviewedBroadcastHit, ep) || !hasFiniteEpisodeNumber(reviewedBroadcastHit))) {
         reviewedBroadcastHit.id = ep.id;
       }
+      dropPendingTwins(ep);
       continue;
     }
 
@@ -1629,6 +1660,7 @@ function mergeDiscoveries(incoming) {
     (["added", "dismissed"].includes(b?.status) ? 1 : 0) -
     (["added", "dismissed"].includes(a?.status) ? 1 : 0));
   discoveries = collapseDuplicateEpisodeDiscoveries(combined.filter(item => {
+    if (removedTwins.has(item)) return false;
     const id = item && item.id;
     if (id) {
       if (seenIds.has(id)) return false;

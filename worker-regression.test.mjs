@@ -180,5 +180,29 @@ const rWofSolo = F.reconcileProviderEpisodes(
 check("wheel of fortune solo TMDB still surfaces E57",
   rWofSolo.length === 1 && Number(rWofSolo[0].number) === 57, JSON.stringify(rWofSolo.map(e => e.number)));
 
+// --- Scenario: Wheel of Fortune 2026-12-02 partial-provider mixes (v0.2.63)
+// In busy batches one consensus leg drops out (EpisoDate downloads the full
+// episode list under the provider timeout). Weighted support filtered first
+// meant a lone TMDB (3) eliminated a lone TVMaze (2) before agreement was
+// consulted, so Dec 2 came back E63 instead of E58 whenever either leg was
+// missing. A broadcast-backed bucket must win an agreement tie.
+const wofMaze58 = F.normalizeMazeEpisode(
+  { id: 3818520, season: 44, number: 58, name: "Disney Secret Santa", airdate: "2026-12-02" },
+  { id: 2199, name: "Wheel of Fortune" }, "Wheel of Fortune");
+const wofEpi58 = F.normalizeEpisodateEpisode(
+  { season: 44, episode: 58, name: "Disney Secret Santa", air_date: "2026-12-02" },
+  "Wheel of Fortune", "Wheel of Fortune", "wheel-of-fortune");
+const wofTmdb63 = F.normalizeTmdbEpisode(
+  { id: 8187885, season_number: 44, episode_number: 63, name: "Disney Secret Santa Holiday Giveaway", air_date: "2026-12-02" },
+  "Wheel of Fortune", "Wheel of Fortune", 2778);
+const rWofNoEpi = F.reconcileProviderEpisodes(
+  { tvmaze: [wofMaze58], episodate: [], tmdb: [wofTmdb63], tvdb: [] }, "Wheel of Fortune");
+check("wheel of fortune without episodate: TVMaze E58 beats lone TMDB E63",
+  rWofNoEpi.length === 1 && Number(rWofNoEpi[0].number) === 58, JSON.stringify(rWofNoEpi.map(e => e.number)));
+const rWofNoMaze = F.reconcileProviderEpisodes(
+  { tvmaze: [], episodate: [wofEpi58], tmdb: [wofTmdb63], tvdb: [] }, "Wheel of Fortune");
+check("wheel of fortune without tvmaze: EpisoDate E58 beats lone TMDB E63",
+  rWofNoMaze.length === 1 && Number(rWofNoMaze[0].number) === 58, JSON.stringify(rWofNoMaze.map(e => e.number)));
+
 if (failures) { console.log(`\n${failures} FAILURE(S)`); process.exit(1); }
 console.log("\nAll tests passed.");

@@ -1,3 +1,25 @@
+DVR Wheel v0.2.79 (2026-12-03) — worker 0.2.63
+- Fix A (frontend): a pending twin of an already-reviewed episode was
+  never reconciled. Nov 30's Wheel of Fortune was already on the wheel
+  as added E56 (TVMaze numbering), while a stale pending card under
+  TMDB's +5 numbering (E61, lone-provider support) lingered forever —
+  every check suppressed the incoming E56 against the added record and
+  ignored the twin. mergeDiscoveries now drops a pending twin when an
+  incoming episode is suppressed by a reviewed record for the same
+  broadcast: same show+airdate, corroborating non-generic title,
+  different S/E, and lone-provider support only. A genuinely distinct
+  second episode of a multi-episode night (multi-provider support) is
+  kept. Regression: reviewed-guard checks 16-17.
+- Fix B (worker 0.2.63): reconcile ranked candidates by weighted
+  support first, so a lone TMDB (weight 3) eliminated a lone TVMaze
+  (weight 2) before agreement was consulted. Whenever EpisoDate
+  dropped out of a busy batch (full episode-list download under the
+  provider timeout), Dec 2 came back E63 instead of E58. Ranking is
+  now agreement count, then broadcast backing (TVMaze/EpisoDate),
+  then weighted support. Regression: worker suite partial-mix cases
+  (TVMaze-only and EpisoDate-only vs TMDB now both return E58).
+- index.html app.js?v=0.2.79, styles.css?v=0.2.79 (cache-busting).
+
 DVR Wheel v0.2.78 (2026-12-03)
 - Fix Wheel of Fortune still arriving with TMDB's +5 numbering after
   the v0.2.77 throttle fix let checks complete (Nov 30 as E61, Dec 2
