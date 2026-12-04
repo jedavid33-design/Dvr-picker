@@ -2180,11 +2180,7 @@ async function discoverDate(date, { batchSize = 5 } = {}) {
     });
   }
   const retryByKey = new Map();
-  for (const result of settledBatches) {
-    diag.batches++;
-    if (result.status !== "fulfilled") { checkFailed = true; continue; }
-    const { shows, payload, ms } = result.value;
-    diag.batchMs.push(ms);
+  const absorbBatch = (shows, payload) => {
     noteShowStatus(payload);
     if (Array.isArray(payload.episodes)) allEpisodes.push(...payload.episodes.filter(ep => ep?.airdate === date));
     if (Array.isArray(payload.resolvedShows)) allResolvedShows.push(...payload.resolvedShows);
@@ -2209,23 +2205,55 @@ async function discoverDate(date, { batchSize = 5 } = {}) {
       const show = shows.find(row => normalizeTrackedName(row.title || row.canonicalName) === key);
       if (show) retryByKey.set(key, show);
     }
+  };
+  for (const result of settledBatches) {
+    diag.batches++;
+    if (result.status !== "fulfilled") { checkFailed = true; continue; }
+    const { shows, payload, ms } = result.value;
+    diag.batchMs.push(ms);
+    absorbBatch(shows, payload);
   }
 
-  // Genuine conflicts are rare. Verify them concurrently too — but bound the
-  // wave. When a provider outage flags dozens of shows at once, retrying
-  // every one solo in the same run is the storm that kept 2026-11-30 stuck
-  // at "45 show checks still failing": each retry is a full Worker call.
-  // Provider-failure shows go first (they gate this date's completion
-  // marker); anything past the cap keeps its failure mark, so the date
-  // stays honestly incomplete and the next check picks those shows up.
-  const ISOLATED_RETRY_CAP = 12;
+  // Provider-failure shows get ONE re-batch wave before any solo retries.
+  // A transient provider blip during the batch pass can flag dozens of
+  // shows at once (2026-12-04: Dec 3 flagged ~36). Solo-retrying all of
+  // them is a full Worker call each; re-batching them five at a time is
+  // the same questions at a fraction of the calls, and the Worker's brief
+  // provider cache makes the second asking cheap. Shows still failing
+  // after this wave fall through to the solo path below. (v0.2.80 instead
+  // capped the solo wave at 12 and deferred the rest — 24 deferred shows
+  // became the "22 show checks still failing" headline. The cap is gone;
+  // this wave is the actual fix for the failure burst.)
+  if (failedShowNames.size) {
+    const failedShowsList = [];
+    for (const key of [...failedShowNames]) {
+      const show = trackedShows.find(row => normalizeTrackedName(row.title || row.canonicalName) === key);
+      if (show) failedShowsList.push(show);
+    }
+    const rebatchInputs = [];
+    for (let i = 0; i < failedShowsList.length; i += DISCOVERY_BATCH_SIZE) {
+      rebatchInputs.push(failedShowsList.slice(i, i + DISCOVERY_BATCH_SIZE));
+    }
+    if (rebatchInputs.length) {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      const rebatched = await runSettledPool(rebatchInputs, 2, shows => runBatch(shows));
+      for (const result of rebatched) {
+        diag.retries++;
+        if (result.status !== "fulfilled") continue;
+        const { shows, payload, ms } = result.value;
+        diag.retryMs.push(ms);
+        absorbBatch(shows, payload);
+      }
+    }
+  }
+
+  // Genuine conflicts are rare. Verify them concurrently too. Provider-
+  // failure shows sort first (they gate this date's completion marker);
+  // the wave is uncapped — the re-batch pass above absorbs failure
+  // bursts, so what reaches this point is mostly true conflicts.
   const retryEntries = [...retryByKey.entries()];
   retryEntries.sort((a, b) =>
     (failedShowNames.has(b[0]) ? 1 : 0) - (failedShowNames.has(a[0]) ? 1 : 0));
-  if (retryEntries.length > ISOLATED_RETRY_CAP) {
-    diag.pruned.push(`isolated retries capped: ${retryEntries.length - ISOLATED_RETRY_CAP} deferred to next check`);
-    retryEntries.length = ISOLATED_RETRY_CAP;
-  }
   const isolatedRetryResults = new Map();
   const retryJobs = retryEntries.map(([key, show]) => async () => {
     const retryStarted = performance.now();

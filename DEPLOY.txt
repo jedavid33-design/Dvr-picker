@@ -1,3 +1,19 @@
+DVR Wheel v0.2.81 (2026-12-04) — worker 0.2.64 (unchanged)
+- The v0.2.80 isolated-retry cap backfired and is REMOVED. Julie's
+  first v0.2.80 check (2026-12-04) hit a transient provider-failure
+  burst on Dec 3 (~36 shows flagged); the cap deferred 24 of them,
+  which surfaced as "22 show checks still failing" — worse than the
+  pre-cap behavior, where the retries mostly cleared. Her diagnostics
+  also proved the worker cache works: Dec 1 and Dec 2 dates completed
+  in 28.5s / 24.8s with 33-70ms retries.
+- Instead: shows whose provider lookups failed in the batch pass get
+  ONE re-batch wave (same 5-show batches, 1s pause first) before any
+  solo retries. Re-asking in batches rides the Worker's provider cache
+  and costs a fraction of the solo calls; shows still failing after
+  the wave fall through to the uncapped solo path, failure-first.
+  Batch absorption factored into absorbBatch() shared by both waves.
+- index.html app.js?v=0.2.81, styles.css?v=0.2.81 (cache-busting).
+
 DVR Wheel v0.2.80 (2026-12-04) — worker 0.2.64
 - Lighter checks (Julie's go, 2026-12-04). The Dec 2/3 failures were
   load, not logic: one check re-asked the same provider questions across
