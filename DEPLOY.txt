@@ -1,3 +1,25 @@
+DVR Wheel v0.2.80 (2026-12-04) — worker 0.2.64
+- Lighter checks (Julie's go, 2026-12-04). The Dec 2/3 failures were
+  load, not logic: one check re-asked the same provider questions across
+  3 dates x batch + batch-retry + isolated-retry + verification waves,
+  and inside a single discover() a show's EpisoDate details (its full
+  episode list) were fetched twice. Busy runs tripped TVMaze per-IP
+  limits and EpisoDate timeouts, leaving dates "check incomplete".
+- Worker 0.2.64: brief in-isolate cache for provider GET responses
+  (cachedProviderJson; 5-minute TTL, in-flight promise sharing, settled
+  results including 404 nulls reused, rejections evict immediately so
+  failures still retry honestly). Applied to TVMaze, EpisoDate, TMDB
+  and TVDB fetchers. Health flag: briefProviderCache. Regression:
+  worker suite scenario 9 (shared load, null reuse, rejection retry).
+- Frontend v0.2.80: isolated-retry wave capped at 12 shows per date,
+  provider-failure shows first; overflow keeps its failure mark so the
+  date stays incomplete and the next check picks the shows up. The
+  daily-show verification pass now skips a show that just had a
+  successful isolated retry with episodes on both sides (batch +
+  retry): the ghost-prune path cannot apply there, so the duplicate
+  solo query was pure provider load.
+- index.html app.js?v=0.2.80, styles.css?v=0.2.80 (cache-busting).
+
 DVR Wheel v0.2.79 (2026-12-03) — worker 0.2.63
 - Fix A (frontend): a pending twin of an already-reviewed episode was
   never reconciled. Nov 30's Wheel of Fortune was already on the wheel

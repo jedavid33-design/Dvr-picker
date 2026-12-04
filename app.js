@@ -2211,8 +2211,23 @@ async function discoverDate(date, { batchSize = 5 } = {}) {
     }
   }
 
-  // Genuine conflicts are rare. Verify them concurrently too.
-  const retryJobs = [...retryByKey.entries()].map(([key, show]) => async () => {
+  // Genuine conflicts are rare. Verify them concurrently too — but bound the
+  // wave. When a provider outage flags dozens of shows at once, retrying
+  // every one solo in the same run is the storm that kept 2026-11-30 stuck
+  // at "45 show checks still failing": each retry is a full Worker call.
+  // Provider-failure shows go first (they gate this date's completion
+  // marker); anything past the cap keeps its failure mark, so the date
+  // stays honestly incomplete and the next check picks those shows up.
+  const ISOLATED_RETRY_CAP = 12;
+  const retryEntries = [...retryByKey.entries()];
+  retryEntries.sort((a, b) =>
+    (failedShowNames.has(b[0]) ? 1 : 0) - (failedShowNames.has(a[0]) ? 1 : 0));
+  if (retryEntries.length > ISOLATED_RETRY_CAP) {
+    diag.pruned.push(`isolated retries capped: ${retryEntries.length - ISOLATED_RETRY_CAP} deferred to next check`);
+    retryEntries.length = ISOLATED_RETRY_CAP;
+  }
+  const isolatedRetryResults = new Map();
+  const retryJobs = retryEntries.map(([key, show]) => async () => {
     const retryStarted = performance.now();
     const payload = await workerFetch("/api/discover", {
       method: "POST",
@@ -2229,9 +2244,10 @@ async function discoverDate(date, { batchSize = 5 } = {}) {
     diag.retryMs.push(ms);
     noteShowStatus(payload);
     const retryEpisodes = (payload.episodes || []).filter(ep => ep?.airdate === date);
+    const batchForShow = allEpisodes.filter(ep =>
+      ep?.airdate === date && normalizeTrackedName(ep.show || ep.trackedTitle) === key);
+    isolatedRetryResults.set(key, { found: retryEpisodes.length > 0, batchHad: batchForShow.length > 0 });
     if (retryEpisodes.length) {
-      const batchForShow = allEpisodes.filter(ep =>
-        ep?.airdate === date && normalizeTrackedName(ep.show || ep.trackedTitle) === key);
       if (isolatedShouldReplace(batchForShow, retryEpisodes)) {
         for (let j = allEpisodes.length - 1; j >= 0; j--) {
           const ep = allEpisodes[j];
@@ -2253,9 +2269,22 @@ async function discoverDate(date, { batchSize = 5 } = {}) {
     "jeopardy",
     "wheel of fortune"
   ]);
-  const verifyShows = trackedShows.filter(show =>
-    isolatedVerifyNames.has(normalizeTrackedName(show.title || show.canonicalName))
-  );
+  const verifyShows = trackedShows.filter(show => {
+    const key = normalizeTrackedName(show.title || show.canonicalName);
+    if (!isolatedVerifyNames.has(key)) return false;
+    // A show that just had a successful isolated retry — which found
+    // episodes while the batch had also found episodes — has already had
+    // its solo look this run; a second identical query only adds provider
+    // load. The ghost-prune below cannot apply to it (that path requires
+    // the batch to have found nothing), so skipping loses nothing. The
+    // retry still counts in the isolated-verification miss ledger.
+    const retried = isolatedRetryResults.get(key);
+    if (retried?.found && retried?.batchHad) {
+      noteIsolatedVerification(key, date, true);
+      return false;
+    }
+    return true;
+  });
   if (verifyShows.length) {
     const verifyJobs = verifyShows.map(show => async () => {
       const key = normalizeTrackedName(show.title || show.canonicalName);

@@ -13,7 +13,7 @@
  */
 
 const APP = "DVR Wheel TV Bridge";
-const VERSION = "0.2.63";
+const VERSION = "0.2.64";
 // Shows that air daily/near-daily where databases update at different speeds.
 // Single-provider episodes are trusted for these; others require 2+ providers
 // when 3+ providers were queried successfully.
@@ -68,6 +68,7 @@ export default {
           tmdbSeriesPointerRecovery: true,
           discoveryDiagnostics: true,
           boundedDiscoveryBatches: true,
+          briefProviderCache: true,
           strictDateIsolation: true,
           optimizedCatchUp: true,
           tmdbFallback: Boolean(env?.TMDB_API_KEY || env?.TMDB_READ_TOKEN),
@@ -138,13 +139,48 @@ function providerFetch(url, options = {}) {
   return fetch(url, { ...options, signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS) });
 }
 
-async function tvmazeFetch(path) {
-  const r = await providerFetch(`${TVMAZE}${path}`, { headers: { "User-Agent": UA } });
-  if (!r.ok) {
-    if (r.status === 404) return null;
-    throw new Error(`TVmaze request failed (${r.status})`);
+// Brief in-isolate cache for provider GET responses. A single client check
+// re-asks the same questions many times over: three dates x batch pass +
+// batch retry + isolated retries + daily-show verifications, and inside one
+// discover() a show's EpisoDate details (its FULL episode list) were fetched
+// twice — once to validate the identity, once for episodes by date. Those
+// bursts are what trip TVMaze's per-IP limits and EpisoDate's timeouts in
+// busy runs (2026-12-02/03: correct data solo, failed legs in batches).
+// Identical provider reads within a few minutes are the same metadata, so
+// share one upstream fetch: concurrent callers share the in-flight promise
+// and later callers reuse the settled value. Settled results (including a
+// 404's null) are kept for the TTL; rejections evict themselves at once so
+// a failed lookup is always retried honestly against the provider and the
+// client's failure gating keeps its meaning. The cache is per-isolate and
+// dies with it — it can only ever shorten a burst, never persist data.
+const PROVIDER_CACHE_TTL_MS = 5 * 60 * 1000;
+const PROVIDER_CACHE_MAX_ENTRIES = 400;
+const providerResponseCache = new Map();
+function cachedProviderJson(key, load) {
+  const now = Date.now();
+  const hit = providerResponseCache.get(key);
+  if (hit && hit.expiresAt > now) return hit.promise;
+  const promise = (async () => load())();
+  const entry = { expiresAt: now + PROVIDER_CACHE_TTL_MS, promise };
+  providerResponseCache.set(key, entry);
+  promise.then(null, () => {
+    if (providerResponseCache.get(key) === entry) providerResponseCache.delete(key);
+  });
+  while (providerResponseCache.size > PROVIDER_CACHE_MAX_ENTRIES) {
+    providerResponseCache.delete(providerResponseCache.keys().next().value);
   }
-  return await r.json();
+  return promise;
+}
+
+async function tvmazeFetch(path) {
+  return cachedProviderJson(`tvmaze:${path}`, async () => {
+    const r = await providerFetch(`${TVMAZE}${path}`, { headers: { "User-Agent": UA } });
+    if (!r.ok) {
+      if (r.status === 404) return null;
+      throw new Error(`TVmaze request failed (${r.status})`);
+    }
+    return await r.json();
+  });
 }
 
 async function tvmazeSearch(q) {
@@ -177,10 +213,12 @@ async function tmdbFetch(path, env) {
   const url = apiKey ? `${TMDB}${path}${joiner}api_key=${encodeURIComponent(apiKey)}` : `${TMDB}${path}`;
   const headers = { "Accept": "application/json", "User-Agent": UA };
   if (readToken) headers.Authorization = `Bearer ${readToken}`;
-  const r = await providerFetch(url, { headers });
-  if (r.status === 404) return null;
-  if (!r.ok) throw new Error(`TMDB request failed (${r.status})`);
-  return await r.json();
+  return cachedProviderJson(`tmdb:${path}:${apiKey ? "key" : "bearer"}`, async () => {
+    const r = await providerFetch(url, { headers });
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error(`TMDB request failed (${r.status})`);
+    return await r.json();
+  });
 }
 
 async function tmdbSearch(q, env) {
@@ -300,12 +338,14 @@ async function tvdbToken(env) {
 async function tvdbFetch(path, env) {
   const token = await tvdbToken(env);
   if (!token) return null;
-  const r = await providerFetch(`${TVDB}${path}`, {
-    headers: { "Authorization": `Bearer ${token}`, "Accept": "application/json", "User-Agent": UA }
+  return cachedProviderJson(`tvdb:${path}`, async () => {
+    const r = await providerFetch(`${TVDB}${path}`, {
+      headers: { "Authorization": `Bearer ${token}`, "Accept": "application/json", "User-Agent": UA }
+    });
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error(`TheTVDB request failed (${r.status})`);
+    return await r.json();
   });
-  if (r.status === 404) return null;
-  if (!r.ok) throw new Error(`TheTVDB request failed (${r.status})`);
-  return await r.json();
 }
 
 function tvdbName(row) {
@@ -381,9 +421,11 @@ function normalizeTvdbEpisode(ep, showName, trackedTitle, seriesId) {
 }
 
 async function episodateFetch(path) {
-  const r = await providerFetch(`${EPISODATE}${path}`, { headers: { "User-Agent": UA } });
-  if (!r.ok) throw new Error(`EpisoDate request failed (${r.status})`);
-  return await r.json();
+  return cachedProviderJson(`episodate:${path}`, async () => {
+    const r = await providerFetch(`${EPISODATE}${path}`, { headers: { "User-Agent": UA } });
+    if (!r.ok) throw new Error(`EpisoDate request failed (${r.status})`);
+    return await r.json();
+  });
 }
 
 async function episodateSearch(q) {

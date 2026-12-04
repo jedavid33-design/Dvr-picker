@@ -23,7 +23,7 @@ if (end < 0) throw new Error("export block end not found");
 const body = src.slice(0, start) + src.slice(end + 1).replace(/^;/, "");
 // Provide fetch-free stubs for anything the top-level scope might touch.
 const sandbox = { fetch: async () => { throw new Error("no network in test"); } };
-const factory = new Function("fetch", `${body}\nreturn { normalize, normalizeMazeEpisode, normalizeTmdbEpisode, normalizeTvdbEpisode, normalizeEpisodateEpisode, episodeSignature, reconcileProviderEpisodes, dedupeEpisodes, dedupeBackfillEpisodeDates, isPlaceholderEpisodeTitle, applyShowSeasonOffset };`);
+const factory = new Function("fetch", `${body}\nreturn { normalize, normalizeMazeEpisode, normalizeTmdbEpisode, normalizeTvdbEpisode, normalizeEpisodateEpisode, episodeSignature, reconcileProviderEpisodes, dedupeEpisodes, dedupeBackfillEpisodeDates, isPlaceholderEpisodeTitle, applyShowSeasonOffset, cachedProviderJson };`);
 const F = factory(sandbox.fetch);
 
 let failures = 0;
@@ -203,6 +203,38 @@ const rWofNoMaze = F.reconcileProviderEpisodes(
   { tvmaze: [], episodate: [wofEpi58], tmdb: [wofTmdb63], tvdb: [] }, "Wheel of Fortune");
 check("wheel of fortune without tvmaze: EpisoDate E58 beats lone TMDB E63",
   rWofNoMaze.length === 1 && Number(rWofNoMaze[0].number) === 58, JSON.stringify(rWofNoMaze.map(e => e.number)));
+
+// --- Scenario 9: brief provider cache (v0.2.64)
+// One check re-asks the same provider questions across batch, retry and
+// verification waves; identical reads must share one upstream load, settled
+// nulls (a 404) are reused too, and a rejection must NOT be cached — the
+// next caller retries the provider for real.
+{
+  let loads = 0;
+  const load = async () => { loads++; return { n: loads }; };
+  const [a, b] = await Promise.all([
+    F.cachedProviderJson("test:shared", load),
+    F.cachedProviderJson("test:shared", load)
+  ]);
+  check("cache: concurrent callers share one load", loads === 1 && a === b && a.n === 1, `loads=${loads}`);
+  const c = await F.cachedProviderJson("test:shared", load);
+  check("cache: settled value reused within TTL", loads === 1 && c.n === 1, `loads=${loads}`);
+
+  let nullLoads = 0;
+  const nullLoad = async () => { nullLoads++; return null; };
+  await F.cachedProviderJson("test:null", nullLoad);
+  await F.cachedProviderJson("test:null", nullLoad);
+  check("cache: settled null (404) reused within TTL", nullLoads === 1, `nullLoads=${nullLoads}`);
+
+  let failLoads = 0;
+  const failLoad = async () => { failLoads++; throw new Error("provider down"); };
+  await F.cachedProviderJson("test:fail", failLoad).then(
+    () => check("cache: rejection propagates", false, "resolved unexpectedly"),
+    () => check("cache: rejection propagates", true, ""));
+  await F.cachedProviderJson("test:fail", failLoad).then(
+    () => check("cache: rejection not cached, provider retried", false, "resolved unexpectedly"),
+    () => check("cache: rejection not cached, provider retried", failLoads === 2, `failLoads=${failLoads}`));
+}
 
 if (failures) { console.log(`\n${failures} FAILURE(S)`); process.exit(1); }
 console.log("\nAll tests passed.");
